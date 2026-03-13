@@ -5,7 +5,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LinearRegression
-from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 st.set_page_config(
@@ -14,11 +14,12 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- Load & Prepare Data ---
+
 @st.cache_data
 def load_data():
     df = pd.read_csv("yield_df.csv")
     df.columns = df.columns.str.strip()
+    df.drop(columns=["Unnamed: 0"], errors="ignore", inplace=True)
     df.dropna(inplace=True)
     df.rename(columns={
         "hg/ha_yield": "yield_hg_per_ha",
@@ -31,14 +32,13 @@ def load_data():
 
 @st.cache_resource
 def train_model(df):
-    le_area = LabelEncoder()
-    le_item = LabelEncoder()
-    df["Area_encoded"] = le_area.fit_transform(df["Area"])
-    df["Item_encoded"] = le_item.fit_transform(df["Item"])
+    df_model = pd.get_dummies(df, columns=["Area", "Item"], drop_first=True)
 
-    features = ["Area_encoded", "Item_encoded", "Year", "avg_rainfall_mm", "pesticides_tonnes", "avg_temp_c"]
-    X = df[features]
-    y = df["yield_hg_per_ha"]
+    target = "yield_hg_per_ha"
+    feature_cols = [c for c in df_model.columns if c != target]
+
+    X = df_model[feature_cols]
+    y = df_model[target]
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
@@ -50,36 +50,32 @@ def train_model(df):
     model.fit(X_train_scaled, y_train)
 
     y_pred = model.predict(X_test_scaled)
+    mask = y_test != 0
+    mape = np.mean(np.abs((y_test[mask] - y_pred[mask]) / y_test[mask])) * 100
+
     metrics = {
         "r2": r2_score(y_test, y_pred),
         "mae": mean_absolute_error(y_test, y_pred),
         "rmse": np.sqrt(mean_squared_error(y_test, y_pred)),
-        "mape": np.mean(np.abs((y_test - y_pred) / y_test)) * 100,
+        "mape": mape,
     }
 
-    return model, scaler, le_area, le_item, features, metrics, y_test, y_pred
+    return model, scaler, feature_cols, metrics, y_test, y_pred
 
 
 df = load_data()
-model, scaler, le_area, le_item, features, metrics, y_test, y_pred = train_model(df.copy())
+model, scaler, feature_cols, metrics, y_test, y_pred = train_model(df.copy())
 
-# ============================================================
-# SIDEBAR
-# ============================================================
 st.sidebar.title("🌾 GreenGrow AI")
 st.sidebar.markdown("**Crop Yield Prediction System**")
 st.sidebar.markdown("---")
 page = st.sidebar.radio("Navigate", ["Dashboard", "Yield Predictor", "Business Impact"])
 st.sidebar.markdown("---")
 
-# Sidebar filters (for dashboard)
 if page == "Dashboard":
     crops = st.sidebar.multiselect("Filter Crops", df["Item"].unique(), default=list(df["Item"].unique()))
     year_range = st.sidebar.slider("Year Range", int(df["Year"].min()), int(df["Year"].max()), (int(df["Year"].min()), int(df["Year"].max())))
 
-# ============================================================
-# PAGE 1 — DASHBOARD
-# ============================================================
 if page == "Dashboard":
     st.title("🌾 Crop Yield Analysis Dashboard")
     st.markdown("Interactive analysis of global crop yield data from FAO & World Bank")
@@ -87,7 +83,6 @@ if page == "Dashboard":
 
     filtered = df[(df["Item"].isin(crops)) & (df["Year"].between(*year_range))]
 
-    # KPI Row
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Total Records", f"{len(filtered):,}")
     c2.metric("Countries", filtered["Area"].nunique())
@@ -96,9 +91,7 @@ if page == "Dashboard":
 
     st.markdown("---")
 
-    # Row 1 — Yield trend + Crop comparison
     col1, col2 = st.columns(2)
-
     with col1:
         yearly = filtered.groupby("Year")["yield_hg_per_ha"].mean().reset_index()
         fig = px.line(yearly, x="Year", y="yield_hg_per_ha",
@@ -116,9 +109,7 @@ if page == "Dashboard":
         fig.update_layout(showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
 
-    # Row 2 — Scatter plots
     col3, col4 = st.columns(2)
-
     with col3:
         fig = px.scatter(filtered.sample(min(2000, len(filtered)), random_state=42),
                          x="avg_rainfall_mm", y="yield_hg_per_ha", color="Item",
@@ -135,7 +126,6 @@ if page == "Dashboard":
                          opacity=0.5)
         st.plotly_chart(fig, use_container_width=True)
 
-    # Row 3 — Top countries
     top = filtered.groupby("Area")["yield_hg_per_ha"].mean().sort_values(ascending=False).head(15).reset_index()
     fig = px.bar(top, x="Area", y="yield_hg_per_ha",
                  title="Top 15 Countries by Average Yield",
@@ -145,15 +135,11 @@ if page == "Dashboard":
     st.plotly_chart(fig, use_container_width=True)
 
 
-# ============================================================
-# PAGE 2 — YIELD PREDICTOR
-# ============================================================
 elif page == "Yield Predictor":
     st.title("🔮 Crop Yield Predictor")
     st.markdown("Enter farm conditions to predict expected crop yield using our Linear Regression model.")
     st.markdown("---")
 
-    # Model metrics
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("R² Score", f"{metrics['r2']:.4f}")
     m2.metric("MAE", f"{metrics['mae']:,.0f} hg/ha")
@@ -162,9 +148,7 @@ elif page == "Yield Predictor":
 
     st.markdown("---")
 
-    # Prediction form
     col1, col2 = st.columns(2)
-
     with col1:
         area = st.selectbox("Country / Region", sorted(df["Area"].unique()))
         item = st.selectbox("Crop Type", sorted(df["Item"].unique()))
@@ -176,15 +160,24 @@ elif page == "Yield Predictor":
         temp = st.number_input("Average Temperature (°C)", min_value=-10.0, max_value=50.0, value=25.0, step=0.5)
 
     if st.button("🌾 Predict Yield", use_container_width=True):
-        area_enc = le_area.transform([area])[0] if area in le_area.classes_ else 0
-        item_enc = le_item.transform([item])[0] if item in le_item.classes_ else 0
+        input_row = pd.DataFrame(0, index=[0], columns=feature_cols)
+        input_row["Year"] = year
+        input_row["avg_rainfall_mm"] = rainfall
+        input_row["pesticides_tonnes"] = pesticides
+        input_row["avg_temp_c"] = temp
+        area_col = f"Area_{area}"
+        item_col = f"Item_{item}"
+        if area_col in input_row.columns:
+            input_row[area_col] = 1
+        if item_col in input_row.columns:
+            input_row[item_col] = 1
 
-        input_data = np.array([[area_enc, item_enc, year, rainfall, pesticides, temp]])
-        input_scaled = scaler.transform(input_data)
+        input_scaled = scaler.transform(input_row)
         prediction = model.predict(input_scaled)[0]
+        prediction = max(prediction, 0)
 
         st.markdown("---")
-        st.success(f"**Predicted Yield: {prediction:,.0f} hg/ha** ({prediction/10000:.2f} tonnes/ha)")
+        st.success(f"**Predicted Yield: {prediction:,.0f} hg/ha** ({prediction / 10000:.2f} tonnes/ha)")
 
         col_a, col_b = st.columns(2)
         with col_a:
@@ -192,9 +185,8 @@ elif page == "Yield Predictor":
             diff = ((prediction - avg_yield) / avg_yield) * 100
             st.metric("vs Global Average", f"{prediction:,.0f} hg/ha", f"{diff:+.1f}%")
         with col_b:
-            st.metric("Confidence (R²)", f"{metrics['r2']*100:.1f}%")
+            st.metric("Confidence (R²)", f"{metrics['r2'] * 100:.1f}%")
 
-    # Predicted vs Actual chart
     st.markdown("---")
     st.subheader("Model Performance — Predicted vs Actual")
     sample_idx = np.random.RandomState(42).choice(len(y_test), min(500, len(y_test)), replace=False)
@@ -208,58 +200,58 @@ elif page == "Yield Predictor":
     st.plotly_chart(fig, use_container_width=True)
 
 
-# ============================================================
-# PAGE 3 — BUSINESS IMPACT
-# ============================================================
 elif page == "Business Impact":
     st.title("💰 Business Impact Analysis")
     st.markdown("Financial feasibility of the ₹40 Lakh AI investment for GreenGrow Farmers Cooperative")
     st.markdown("---")
 
-    investment = 40  # Lakhs
-    annual_loss = 180  # Lakhs
-    current_error = 20
-    model_error = metrics["mape"]
-    error_reduction = (current_error - model_error) / current_error
-    estimated_savings = annual_loss * max(error_reduction, 0)
-    roi = ((estimated_savings - investment) / investment) * 100 if estimated_savings > 0 else 0
-    payback_months = (investment / estimated_savings) * 12 if estimated_savings > 0 else float("inf")
+    st.subheader("Q1 — Annual Savings Calculation")
+    st.markdown("As per the case study targets:")
 
-    # KPIs
+    revenue_loss = 180
+    wastage_loss = 180
+    loan_delay_cost = 50
+
+    savings_revenue = revenue_loss * 0.50
+    savings_wastage = wastage_loss * 0.60
+    savings_loan = loan_delay_cost * 0.40
+    total_savings = savings_revenue + savings_wastage + savings_loan
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Revenue Loss Savings (50%)", f"₹{savings_revenue:.0f} L")
+    col2.metric("Wastage Savings (60%)", f"₹{savings_wastage:.0f} L")
+    col3.metric("Loan Delay Savings (40%)", f"₹{savings_loan:.0f} L")
+    col4.metric("Total Annual Savings", f"₹{total_savings:.0f} L")
+
+    st.markdown(f"""
+    | Loss Category | Current Loss | Reduction | Savings |
+    |---|---|---|---|
+    | Revenue Loss (yield estimation) | ₹{revenue_loss} Lakhs | 50% | ₹{savings_revenue:.0f} Lakhs |
+    | Produce Wastage | ₹{wastage_loss} Lakhs | 60% | ₹{savings_wastage:.0f} Lakhs |
+    | Loan Repayment Delays | ₹{loan_delay_cost} Lakhs | 40% | ₹{savings_loan:.0f} Lakhs |
+    | **Total** | | | **₹{total_savings:.0f} Lakhs** |
+    """)
+
+    st.markdown("---")
+
+    st.subheader("Q2 — Net Benefit Calculation")
+    investment = 40
+    net_benefit = total_savings - investment
+    roi = (net_benefit / investment) * 100
+    payback_months = (investment / total_savings) * 12
+
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Investment", "₹40 Lakhs")
-    k2.metric("Annual Savings", f"₹{estimated_savings:.0f} Lakhs")
+    k1.metric("Investment", f"₹{investment} Lakhs")
+    k2.metric("Net Benefit (Year 1)", f"₹{net_benefit:.0f} Lakhs")
     k3.metric("ROI (Year 1)", f"{roi:.0f}%")
-    k4.metric("Payback Period", f"{payback_months:.0f} months")
+    k4.metric("Payback Period", f"{payback_months:.1f} months")
+
+    st.markdown(f"**Net Benefit = Total Savings – Investment = ₹{total_savings:.0f}L – ₹{investment}L = ₹{net_benefit:.0f} Lakhs**")
 
     st.markdown("---")
 
-    # Problem → Solution mapping
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Current Problems")
-        st.markdown("""
-        - **20%** yield estimation error
-        - **₹1.8 Crore** annual revenue loss
-        - **15%** produce wastage
-        - **12%** increase in loan repayment delays
-        - Supply inconsistency hurting buyer contracts
-        """)
-    with col2:
-        st.subheader("AI Solution Impact")
-        st.markdown(f"""
-        - **{model_error:.1f}%** prediction error (down from 20%)
-        - **₹{estimated_savings:.0f} Lakhs** estimated annual savings
-        - Better demand planning reduces wastage
-        - Predictable income improves loan management
-        - Reliable forecasts enable long-term contracts
-        """)
-
-    st.markdown("---")
-
-    # 5-Year projection chart
     years = list(range(1, 6))
-    cumulative = [estimated_savings * y - investment for y in years]
+    cumulative = [total_savings * y - investment for y in years]
     fig = go.Figure()
     fig.add_trace(go.Bar(
         x=[f"Year {y}" for y in years],
@@ -272,11 +264,57 @@ elif page == "Business Impact":
                       yaxis_title="Net Benefit (₹ Lakhs)", showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
 
-    # Comparison table
+    st.markdown("---")
+
+    st.subheader("Q5 — Impact of Inaccurate Yield Estimation on Supply Chain")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.markdown("**Farmers**")
+        st.markdown("""
+        - Revenue losses from mispriced crops
+        - Overproduction leads to waste
+        - Underproduction leads to missed contracts
+        - Unable to plan storage & transport
+        - Loan defaults due to unpredictable income
+        """)
+    with col2:
+        st.markdown("**Buyers**")
+        st.markdown("""
+        - Supply inconsistency disrupts planning
+        - Cannot commit to long-term contracts
+        - Price volatility increases costs
+        - Need to find alternative suppliers
+        - Quality issues from poor storage
+        """)
+    with col3:
+        st.markdown("**Supply Chain**")
+        st.markdown("""
+        - Inefficient logistics & cold storage use
+        - Demand-supply mismatch across markets
+        - Higher middlemen margins due to uncertainty
+        - Food wastage at distribution level
+        - Reduced competitiveness of cooperative
+        """)
+
+    st.markdown("---")
+
     st.subheader("Before vs After AI Implementation")
     comparison = pd.DataFrame({
         "Metric": ["Yield Estimation Error", "Annual Revenue Loss", "Produce Wastage", "Loan Delay Increase", "Supply Reliability"],
         "Before (Manual)": ["20%", "₹1.8 Crores", "15%", "12% increase", "Inconsistent"],
-        "After (AI Prediction)": [f"{model_error:.1f}%", f"₹{(annual_loss - estimated_savings)/100:.2f} Crores", "Significantly Reduced", "Improved", "Reliable Forecasts"],
+        "After (AI Prediction)": [f"{metrics['mape']:.1f}%", f"₹{(revenue_loss - savings_revenue) / 100:.2f} Crores", "6% (reduced by 60%)", "7.2% (reduced by 40%)", "Reliable Forecasts"],
     })
     st.table(comparison)
+
+    st.markdown("---")
+
+    st.subheader("Recommendation")
+    st.success(f"""
+    **The cooperative should invest in the AI-powered crop yield prediction system.**
+
+    - The ₹40 Lakh investment generates ₹{net_benefit:.0f} Lakhs net benefit in Year 1 alone ({roi:.0f}% ROI)
+    - Payback period is just {payback_months:.1f} months
+    - The Linear Regression model achieves R² = {metrics['r2']:.2f}, significantly improving on the current 20% manual error
+    - Beyond financials, the system enables better supply chain planning, stable buyer contracts, and improved loan management
+    - The system is scalable to more crops, regions, and data sources (satellite imagery, IoT sensors)
+    """)
